@@ -1,13 +1,6 @@
 import { sleep, SerialExecutor } from "@alexgyver/utils";
 
 export default class BLEJS {
-    static State = {
-        Closed: 'closed',
-        Opening: 'opening',
-        Open: 'open',
-        Closing: 'closing',
-    };
-
     ontext = null;
     onbin(b) { }
     onopen() { }
@@ -40,7 +33,7 @@ export default class BLEJS {
     }
 
     opened() {
-        return this._state === BLEJS.State.Open;
+        return this._state === 'open';
     }
 
     selected() {
@@ -73,6 +66,12 @@ export default class BLEJS {
 
     async select() {
         try {
+            // picker вызывается до закрытия, отмена сохраняет прежнее соединение
+            const device = await navigator.bluetooth.requestDevice({
+                filters: [{ services: [this.cfg.serviceUUID] }],
+                optionalServices: [this.cfg.serviceUUID],
+            });
+            if (device === this._device) return true;
             await this.close();
 
             if (this._device) {
@@ -82,25 +81,22 @@ export default class BLEJS {
                 );
             }
 
-            this._device = await navigator.bluetooth.requestDevice({
-                filters: [{ services: [this.cfg.serviceUUID] }],
-                optionalServices: [this.cfg.serviceUUID],
-            });
+            this._device = device;
 
             this._device.addEventListener(
                 'gattserverdisconnected',
                 this._disconnect_h
             );
         } catch (e) {
-            this._error(e);
-            this._device = null;
+            if (e.name !== 'NotFoundError') this._error(e);
+            return false;
         }
 
         this.onselect(this.getName());
 
-        if (this.cfg.auto_open) this.open();
+        if (this.cfg.auto_open) await this.open();
 
-        return this.selected();
+        return true;
     }
 
     async open() {
@@ -121,9 +117,9 @@ export default class BLEJS {
     }
 
     async _open() {
-        if (this._state !== BLEJS.State.Closed) return;
+        if (this._state !== 'closed') return;
 
-        this._change(BLEJS.State.Opening);
+        this._change('opening');
 
         try {
             const server = await this._device.gatt.connect();
@@ -139,15 +135,15 @@ export default class BLEJS {
             );
 
             this._sender.reset();
-            this._change(BLEJS.State.Open);
+            this._change('open');
         } catch (e) {
             this._error(e);
             this._sender.reset();
-            this._change(BLEJS.State.Closed);
+            this._change('closed');
 
             if (this.retry) {
                 sleep(this.cfg.reconnect).then(() => {
-                    this._lifecycle.runNothrow(() => this._open());
+                    if (this.retry) this._lifecycle.runNothrow(() => this.retry && this._open());
                 });
             }
         }
@@ -158,7 +154,7 @@ export default class BLEJS {
             this.retry = false;
             this._sender.reset();
 
-            if (this._state !== BLEJS.State.Closed) {
+            if (this._state !== 'closed') {
                 await this._close();
             }
 
@@ -167,9 +163,9 @@ export default class BLEJS {
     }
 
     async _close() {
-        if (this._state === BLEJS.State.Closed) return;
+        if (this._state === 'closed') return;
 
-        this._change(BLEJS.State.Closing);
+        this._change('closing');
 
         try {
             if (this._device?.gatt?.connected) {
@@ -253,7 +249,7 @@ export default class BLEJS {
         };
     }
 
-    _state = BLEJS.State.Closed;
+    _state = 'closed';
     _device = null;
     _rx = null;
     _tx = null;
@@ -278,11 +274,11 @@ export default class BLEJS {
         this._rx = null;
         this._tx = null;
 
-        this._change(BLEJS.State.Closed);
+        this._change('closed');
 
         if (this.retry) {
             sleep(this.cfg.reconnect).then(() => {
-                this._lifecycle.runNothrow(() => this._open());
+                if (this.retry) this._lifecycle.runNothrow(() => this.retry && this._open());
             });
         }
 
@@ -310,7 +306,7 @@ export default class BLEJS {
     _data_h = this._data.bind(this);
 
     _error(e) {
-        this.onerror('[BLE] ' + e);
+        this.onerror(e instanceof Error ? e : new Error(String(e)));
     }
 
     _change(s) {
@@ -320,11 +316,11 @@ export default class BLEJS {
         this.onchange(s);
 
         switch (s) {
-            case BLEJS.State.Open:
+            case 'open':
                 this.onopen();
                 break;
 
-            case BLEJS.State.Closed:
+            case 'closed':
                 this.onclose();
                 break;
         }
